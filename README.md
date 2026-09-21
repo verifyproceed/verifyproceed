@@ -207,19 +207,55 @@ def guard_check(action: str, chain: str = "base", amount_usd: float = 0) -> str:
 
 ---
 
+## Risk Oracle
+
+`POST /v1/oracle` is a separate, deterministic product from the LLM-driven
+`/v1/decide` and `/v1/guard` endpoints above. Given one or more assets, it:
+
+1. Reads a price **directly from an on-chain Chainlink price feed contract**
+   via a raw `eth_call` — a real "oracle" in the crypto sense, not a REST API
+   guess — and verifies the contract's on-chain `description()` before
+   trusting anything it returns.
+2. Cross-checks that on-chain price against an independent off-chain source
+   (CoinGecko / DeFiLlama). Disagreement between the two is itself a signal.
+3. Checks RPC liveness, block recency, and gas-price congestion on the
+   target chain.
+4. Optionally checks DEX liquidity depth and a bridge status page.
+5. Combines all of that into a verdict using **fixed threshold rules — no
+   LLM call**. The same inputs always produce the same output, which is
+   what you want from something gating real transactions.
+
+```
+curl -X POST https://decision-verification-agent.onrender.com/v1/oracle \
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"action":"swap","chain":"base","assets":["USDC","USDT"],"amount_usd":25000}'
+```
+
+Autonomous agents can instead pay $0.01 USDC per call via x402 at
+`POST /v1/x402/oracle` — no API key needed, same response shape.
+
+See `oracle.py` for the full implementation and `.env.example` for the
+Chainlink feed addresses it reads from (`CHAINLINK_*` variables).
+
+---
+
 ## Endpoints
 
 **Base URL:** `https://decision-verification-agent.onrender.com`
 
-| Method | Path                           | Auth           | Cost      | Description                |
-| ------ | ------------------------------ | -------------- | --------- | -------------------------- |
-| GET    | `/health`                      | None           | Free      | Liveness check             |
-| GET    | `/v1/capabilities`             | None           | Free      | Capability manifest        |
-| GET    | `/v1/agents`                   | None           | Free      | List available agents      |
-| POST   | `/v1/acp/guard`                | Bearer or x402 | $0.01     | ACP pre-execution guard    |
-| POST   | `/v1/acp/decide`               | Bearer or x402 | $0.01     | ACP policy-driven decision |
-| POST   | `/functions/v1/guard`          | Bearer         | Free tier | Key-authenticated guard    |
-| POST   | `/functions/v1/api-key-signup` | None           | Free      | Get API key                |
+| Method | Path                           | Auth           | Cost      | Description                 |
+| ------ | ------------------------------ | -------------- | --------- | ---------------------------- |
+| GET    | `/health`                      | None           | Free      | Liveness check              |
+| GET    | `/v1/capabilities`             | None           | Free      | Capability manifest         |
+| GET    | `/v1/agents`                   | None           | Free      | List available agents       |
+| POST   | `/v1/oracle`                   | Bearer         | Free tier | Risk Oracle (deterministic) |
+| POST   | `/v1/x402/oracle`              | x402           | $0.01     | Risk Oracle, pay-per-call   |
+| POST   | `/v1/acp/guard`                | Bearer or x402 | $0.01     | ACP pre-execution guard     |
+| POST   | `/v1/acp/decide`               | Bearer or x402 | $0.01     | ACP policy-driven decision  |
+| POST   | `/functions/v1/guard`          | Bearer         | Free tier | Key-authenticated guard     |
+| POST   | `/functions/v1/oracle`         | Bearer         | Free tier | Key-authenticated oracle    |
+| POST   | `/functions/v1/api-key-signup` | None           | Free      | Get API key                 |
 
 ---
 
