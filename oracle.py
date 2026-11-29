@@ -663,7 +663,19 @@ async def run_oracle(payload: OracleRequest) -> OracleResponse:
     all_statuses = list(checks.values())
     failure_modes: List[str] = []
 
-    if "fail" in all_statuses:
+    verified_any = any(st in ("pass", "warn", "fail") for st in all_statuses)
+
+    if not verified_any:
+        # Nothing could be checked (unsupported chain, unknown assets): an
+        # oracle that verified nothing must not say proceed.
+        verdict, risk, confidence = "block", "high", 0.9
+        failure_modes.append("nothing_verified")
+        reasons.append(f"nothing could be verified for chain '{chain}' and assets {payload.assets}")
+    elif checks["network_health"] == "skip":
+        verdict, risk, confidence = "block", "high", 0.85
+        failure_modes.append("unsupported_chain")
+        reasons.append(network_result.get("detail", f"chain '{chain}' is not supported"))
+    elif "fail" in all_statuses:
         verdict, risk, confidence = "block", "high", 0.9
         failure_modes.append("hard_failure")
     elif "warn" in all_statuses:
@@ -673,7 +685,8 @@ async def run_oracle(payload: OracleRequest) -> OracleResponse:
         verdict, risk, confidence = "proceed", "low", 0.95
 
     skipped_count = sum(1 for s in all_statuses if s == "skip")
-    confidence = max(0.5, round(confidence - 0.05 * skipped_count, 2))
+    if verdict == "proceed":
+        confidence = max(0.5, round(confidence - 0.05 * skipped_count, 2))
     if skipped_count:
         failure_modes.append("partial_coverage")
 

@@ -1,8 +1,8 @@
 # VerifyProceed — Guard API
 
-> Pre-execution safety checks for AI DeFi agents. Binary verdict in under 300ms.
+> Pre-execution safety checks for AI DeFi agents. One call returns proceed, wait or block. Fails closed.
 
-[![Live](https://img.shields.io/badge/status-live-brightgreen?style=flat-square)](https://decision-verification-agent.onrender.com/health) [![Base Mainnet](https://img.shields.io/badge/chain-Base%20Mainnet-0052ff?style=flat-square)](https://base.org) [![Solana](https://img.shields.io/badge/chain-Solana%20coming-9945FF?style=flat-square)](https://verifyproceed.com) [![x402](https://img.shields.io/badge/payments-x402%20USDC-00c896?style=flat-square)](https://x402.org) [![Python](https://img.shields.io/badge/python-3.11+-blue?style=flat-square)](https://python.org) [![ACP](https://img.shields.io/badge/Coinbase-ACP%20compatible-0052ff?style=flat-square)](https://www.coinbase.com/developer-platform/products/agentkit)
+[![Live](https://img.shields.io/badge/status-live-brightgreen?style=flat-square)](https://api.verifyproceed.com/health) [![Base Mainnet](https://img.shields.io/badge/chain-Base%20Mainnet-0052ff?style=flat-square)](https://base.org) [![x402](https://img.shields.io/badge/payments-x402%20USDC-00c896?style=flat-square)](https://x402.org) [![Python](https://img.shields.io/badge/python-3.11+-blue?style=flat-square)](https://python.org) [![ACP](https://img.shields.io/badge/Virtuals-ACP%20evaluator-0052ff?style=flat-square)](https://app.virtuals.io)
 
 ---
 
@@ -20,10 +20,10 @@ An RPC returns corrupted data. The agent acts on it.
 
 ## The solution
 
-One API call before any on-chain action. Binary answer. Under 300ms.
+One API call before any on-chain action. A clear answer: proceed, wait or block. If VerifyProceed can't verify, the answer is block.
 
 ```
-curl -X POST https://decision-verification-agent.onrender.com/v1/acp/guard \
+curl -X POST https://api.verifyproceed.com/v1/acp/guard \
   -H "Authorization: Bearer YOUR_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"action":"bridge","chain":"base","amount_usd":50000}'
@@ -77,7 +77,7 @@ https://verifyproceed.com/get-api-key
 
 ```
 # Returns HTTP 402 (expected) — proves the API is live
-curl -X POST https://decision-verification-agent.onrender.com/v1/acp/guard \
+curl -X POST https://api.verifyproceed.com/v1/acp/guard \
   -H "Content-Type: application/json" \
   -d '{"action":"generic","chain":"base"}'
 ```
@@ -85,7 +85,7 @@ curl -X POST https://decision-verification-agent.onrender.com/v1/acp/guard \
 ### 3. With your key
 
 ```
-curl -X POST https://decision-verification-agent.onrender.com/v1/acp/guard \
+curl -X POST https://api.verifyproceed.com/v1/acp/guard \
   -H "Authorization: Bearer vp_your_key_here" \
   -H "Content-Type: application/json" \
   -d '{"action":"generic","chain":"base"}'
@@ -102,7 +102,7 @@ curl -X POST https://decision-verification-agent.onrender.com/v1/acp/guard \
 import requests
 
 response = requests.post(
-    "https://decision-verification-agent.onrender.com/v1/acp/guard",
+    "https://api.verifyproceed.com/v1/acp/guard",
     headers={
         "Authorization": "Bearer vp_your_key_here",
         "Content-Type": "application/json",
@@ -126,7 +126,7 @@ else:
 
 ```typescript
 const response = await fetch(
-  "https://decision-verification-agent.onrender.com/v1/acp/guard",
+  "https://api.verifyproceed.com/v1/acp/guard",
   {
     method: "POST",
     headers: {
@@ -161,7 +161,7 @@ export const guardAction: Action = {
   description: "Run VerifyProceed pre-execution safety check before any on-chain action",
   async handler(runtime: IAgentRuntime, message: Memory) {
     const res = await fetch(
-      "https://decision-verification-agent.onrender.com/v1/acp/guard",
+      "https://api.verifyproceed.com/v1/acp/guard",
       {
         method: "POST",
         headers: {
@@ -197,7 +197,7 @@ import requests
 def guard_check(action: str, chain: str = "base", amount_usd: float = 0) -> str:
     """Run a pre-execution safety check before any DeFi action."""
     response = requests.post(
-        "https://decision-verification-agent.onrender.com/v1/acp/guard",
+        "https://api.verifyproceed.com/v1/acp/guard",
         headers={"Authorization": f"Bearer {VERIFYPROCEED_API_KEY}"},
         json={"action": action, "chain": chain, "amount_usd": amount_usd},
     )
@@ -226,7 +226,7 @@ def guard_check(action: str, chain: str = "base", amount_usd: float = 0) -> str:
    what you want from something gating real transactions.
 
 ```
-curl -X POST https://decision-verification-agent.onrender.com/v1/oracle \
+curl -X POST https://api.verifyproceed.com/v1/oracle \
   -H "Authorization: Bearer YOUR_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"action":"swap","chain":"base","assets":["USDC","USDT"],"amount_usd":25000}'
@@ -242,10 +242,36 @@ Chainlink feed addresses it reads from (`CHAINLINK_*` variables).
 
 ## Endpoints
 
-**Base URL:** `https://decision-verification-agent.onrender.com`
+**Base URL:** `https://api.verifyproceed.com`
 
-| Method | Path                           | Auth           | Cost      | Description                 |
-| ------ | ------------------------------ | -------------- | --------- | ---------------------------- |
+| Method | Path                  | Auth          | Cost      | Description                                   |
+| ------ | --------------------- | ------------- | --------- | --------------------------------------------- |
+| GET    | `/health`             | None          | Free      | Liveness check                                |
+| GET    | `/v1/capabilities`    | None          | Free      | Capability manifest                           |
+| GET    | `/v1/agents`          | None          | Free      | List available agents                         |
+| POST   | `/v1/api-keys/signup` | None          | Free      | Get an API key (same store as the website)    |
+| POST   | `/v1/acp/guard`       | Bearer `vp_`  | Free tier | Guard: name the action, get a verdict         |
+| POST   | `/v1/x402/guard`      | x402          | $0.01     | Guard, pay per call, no key                   |
+| POST   | `/v1/oracle`          | Bearer `vp_`  | Free tier | Risk Oracle (deterministic, no LLM)           |
+| POST   | `/v1/x402/oracle`     | x402          | $0.01     | Risk Oracle, pay per call, no key             |
+| POST   | `/v1/acp/decide`      | Bearer `vp_`  | Free tier | Bring your own checks + goal (ACP Evaluator)  |
+| POST   | `/v1/x402/decide`     | x402          | $0.01     | Decide, pay per call, no key                  |
+
+### Which endpoint should I use?
+
+- **Guard** (`/v1/acp/guard`): start here. Tell it the action you're about to take (`swap`, `bridge`, `approve`...) and the chain. It picks the checks for you.
+- **Oracle** (`/v1/oracle`): ask about the environment directly (pegs, price feeds, network health, liquidity, bridge status). Fully deterministic, no LLM.
+- **Decide** (`/v1/acp/decide`): bring your own checks and a goal. Used for custom policies and the ACP Evaluator.
+
+### Fails closed
+
+- A check that errors or times out counts as failed, never passed.
+- A guard or oracle call where nothing could be verified (unsupported chain, unknown asset) returns `block`.
+- If the decision engine errors or returns something invalid, the verdict is `block`.
+- The LLM can never turn a failed check into `proceed`.
+- If your API key can't be validated (key service down), the response is `503` with `verdict: block`.
+
+------ | ------------------------------ | -------------- | --------- | ---------------------------- |
 | GET    | `/health`                      | None           | Free      | Liveness check              |
 | GET    | `/v1/capabilities`             | None           | Free      | Capability manifest         |
 | GET    | `/v1/agents`                   | None           | Free      | List available agents       |
@@ -288,7 +314,7 @@ Chainlink feed addresses it reads from (`CHAINLINK_*` variables).
 | Approval risk          | Unlimited/unusual token approvals          |
 | Contract verification  | Unverified or suspicious contract bytecode |
 
-All checks run in parallel. Total latency: **<300ms p99**.
+All checks run in parallel. When every check passes, the guard verdict is computed directly with no LLM call, so it is fast and repeatable. Responses list anything that could not be checked under `failure_modes` as `coverage_gap:...`.
 
 ---
 
@@ -323,7 +349,7 @@ All checks run in parallel. Total latency: **<300ms p99**.
 ### Free tier
 
 Get an API key at [verifyproceed.com/get-api-key](https://verifyproceed.com/get-api-key).
-**100 calls/month. No card. No expiry.**
+**100 calls/month. No card. No expiry.** Over the limit you get `429` with a link to the pay-per-call endpoint.
 
 ### x402 — pay per call
 
@@ -331,8 +357,8 @@ Agents pay **$0.01 USDC on Base** per call, autonomously, via the [x402 protocol
 No accounts. No billing portals. Machine-native payments for machine-native infrastructure.
 
 ```
-POST /v1/acp/guard  (no key)
-← HTTP 402 + payment challenge
+POST /v1/x402/guard  (no key)
+← HTTP 402 + x402 payment challenge
 → Agent pays $0.01 USDC on Base
 → Retry with X-PAYMENT header
 ← HTTP 200 + verdict
@@ -345,7 +371,6 @@ POST /v1/acp/guard  (no key)
 | Framework        | Integration                          |
 | ---------------- | ------------------------------------ |
 | Virtuals ACP     | Native — Evaluator agent + `/v1/acp/*` endpoints |
-| Coinbase ACP     | Native — ACP endpoints (`/v1/acp/*`) |
 | ElizaOS / ai16z  | Plugin (see example above)           |
 | LangChain        | Tool (see example above)             |
 | Solana Agent Kit | HTTP call before any action          |
@@ -385,7 +410,9 @@ uvicorn app:app --reload --port 8000
 | `COINGECKO_API_KEY`    | Recommended | Higher rate limits on price checks |
 | `PAYMENT_WALLET`       | Yes         | USDC payment recipient address     |
 | `OPENROUTER_MODEL`     | No          | Default: `openai/gpt-4o-mini`      |
-| `API_KEY`              | No          | Global key for private endpoints   |
+| `API_KEY`              | No          | Operator master key (skips metering). Leave blank to disable |
+| `X402_NETWORK`         | Yes         | `eip155:8453` (Base mainnet) for real payments; `eip155:84532` is testnet |
+| `CDP_API_KEY_ID` / `CDP_API_KEY_SECRET` | Yes | Coinbase CDP keys for verifying x402 payments |
 
 ### Docker
 

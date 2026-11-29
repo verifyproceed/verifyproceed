@@ -44,7 +44,7 @@ OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openai/gpt-4o-mini")
 OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
 
-PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "https://decision-verification-agent.onrender.com")
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "https://api.verifyproceed.com")
 DOCS_URL = os.getenv("DOCS_URL", "https://verifyproceed.com/docs")
 
 DEFAULT_TIMEOUT_S = float(os.getenv("HTTP_TIMEOUT_S", "12"))
@@ -181,8 +181,6 @@ app.add_middleware(PaymentMiddlewareASGI, routes=_x402_routes, server=_resource_
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "https://eglinlabs.com",
-        "https://www.eglinlabs.com",
         "https://verifyproceed.com",
         "https://www.verifyproceed.com",
         "http://localhost:5173",
@@ -514,73 +512,129 @@ async def startup_event():
 # ----------------------
 # Auth
 # ----------------------
-def require_api_key(x_api_key: Optional[str]):
+def _is_master_key(request: Request) -> bool:
+    """The operator's own API_KEY env value, for internal use. Never open by default."""
     if not API_KEY:
-        return
-    if not x_api_key or x_api_key != API_KEY:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-
-# ── Per-user key validator for ACP endpoints ──────────────────────────────────
-async def validate_free_tier_key(request: Request) -> bool:
-    """
-    Check if the request carries a valid VerifyProceed free-tier API key.
-    Accepts:  Authorization: Bearer vp_XXXX (or legacy eglin_XXXX)  or  X-Api-Key: vp_XXXX (or legacy eglin_XXXX)
-    Checks Supabase first, then local SQLite as fallback.
-    Returns True if valid, False if not.
-    """
-    auth_header = request.headers.get("authorization", "")
-    x_api_key_header = request.headers.get("x-api-key", "")
-
-    key = ""
-    if auth_header.lower().startswith("bearer "):
-        key = auth_header[7:].strip()
-    elif x_api_key_header:
-        key = x_api_key_header.strip()
-
-    if not key or not (key.startswith("vp_") or key.startswith("eglin_")):
         return False
+    supplied = request.headers.get("x-api-key", "")
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        supplied = supplied or auth[7:].strip()
+    return secrets.compare_digest(supplied, API_KEY) if supplied else False
 
-    # ── 1. Check Supabase ─────────────────────────────────────────────────────
-    if SUPABASE_URL and SUPABASE_SERVICE_KEY:
-        try:
-            async with httpx.AsyncClient(verify=certifi.where()) as client:
-                resp = await client.get(
-                    f"{SUPABASE_URL}/rest/v1/api_signups",
-                    params={
-                        "api_key": f"eq.{key}",
-                        "status": "eq.active",
-                        "select": "id,plan",
-                    },
-                    headers={
-                        "apikey": SUPABASE_SERVICE_KEY,
-                        "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
-                    },
-                    timeout=5.0,
-                )
-                if resp.status_code == 200:
-                    rows = resp.json()
-                    if isinstance(rows, list) and len(rows) > 0:
-                        return True
-        except Exception as e:
-            print(f"[key-validation] Supabase check failed: {e}")
 
-    # ── 2. Fallback: local SQLite ─────────────────────────────────────────────
+async def authorize(request: Request, paid_path: str) -> Optional[JSONResponse]:
+    """None = allowed. Otherwise the response to send back."""
+    if _is_master_key(request):
+        return None
+    check = await check_and_meter_key(request)
+    return None if check.ok else key_failure_response(check, paid_path)
+
+
+# ── Per-user keys: one key store (Supabase api_signups) + monthly metering ──
+# Every vp_ key, whether issued by the website or by /v1/api-keys/signup,
+# lives in Supabase. Each call goes through the vp_use_api_key() database
+# function, which validates the key AND counts the call in one round trip.
+# Legacy keys in the local SQLite file are still honoured (unmetered) so
+# nobody already integrated gets locked out.
+
+class KeyCheck:
+    def __init__(self, status: str, detail: Dict[str, Any] | None = None):
+        # status: "ok" | "missing" | "invalid" | "limit" | "unavailable"
+        self.status = status
+        self.detail = detail or {}
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "ok"
+
+
+def _extract_key(request: Request) -> str:
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip()
+    return request.headers.get("x-api-key", "").strip()
+
+
+def _legacy_sqlite_key_ok(key: str) -> bool:
     try:
         with db_conn() as conn:
             row = conn.execute(
                 "SELECT id FROM issued_api_keys WHERE api_key = ? AND is_active = 1",
                 (key,),
             ).fetchone()
-            if row:
-                return True
+            return bool(row)
     except Exception as e:
-        print(f"[key-validation] SQLite check failed: {e}")
+        logging.warning("[key-validation] SQLite check failed: %s", e)
+        return False
 
-    return False
+
+async def check_and_meter_key(request: Request) -> KeyCheck:
+    key = _extract_key(request)
+    if not key:
+        return KeyCheck("missing")
+    if not (key.startswith("vp_") or key.startswith("eglin_")):
+        return KeyCheck("invalid")
+
+    if SUPABASE_URL and SUPABASE_SERVICE_KEY:
+        try:
+            async with httpx.AsyncClient(verify=certifi.where()) as client:
+                resp = await client.post(
+                    f"{SUPABASE_URL}/rest/v1/rpc/vp_use_api_key",
+                    json={"p_key": key},
+                    headers={
+                        "apikey": SUPABASE_SERVICE_KEY,
+                        "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+                        "Content-Type": "application/json",
+                    },
+                    timeout=5.0,
+                )
+            if resp.status_code == 200:
+                info = resp.json() or {}
+                if info.get("allowed"):
+                    return KeyCheck("ok", info)
+                if info.get("reason") == "monthly_limit_reached":
+                    return KeyCheck("limit", info)
+                # Not in Supabase: maybe an old locally-issued key.
+                return KeyCheck("ok", {"legacy": True}) if _legacy_sqlite_key_ok(key) else KeyCheck("invalid")
+            logging.error("[key-validation] Supabase RPC %s: %s", resp.status_code, resp.text[:300])
+        except Exception as e:
+            logging.error("[key-validation] Supabase RPC failed: %s", e)
+        # Supabase unreachable: honour legacy keys, otherwise refuse (fail closed).
+        return KeyCheck("ok", {"legacy": True}) if _legacy_sqlite_key_ok(key) else KeyCheck("unavailable")
+
+    logging.error("[key-validation] SUPABASE_SERVICE_KEY not set; only legacy keys accepted")
+    return KeyCheck("ok", {"legacy": True}) if _legacy_sqlite_key_ok(key) else KeyCheck("unavailable")
 
 
-def _payment_required_response() -> JSONResponse:
+def key_failure_response(check: KeyCheck, paid_path: str) -> JSONResponse:
+    """The response sent when a key check does not pass. Never a verdict of proceed."""
+    if check.status == "limit":
+        return JSONResponse(
+            status_code=429,
+            content={
+                "error": "monthly_limit_reached",
+                "used": check.detail.get("used"),
+                "monthly_limit": check.detail.get("monthly_limit"),
+                "note": f"Free calls for this month are used up. Pay per call at {paid_path} ($0.01 USDC via x402) or upgrade.",
+                "x402_endpoint": f"{PUBLIC_BASE_URL}{paid_path}",
+                "pricing": "https://verifyproceed.com/pricing",
+            },
+        )
+    if check.status == "unavailable":
+        return JSONResponse(
+            status_code=503,
+            content={
+                "verdict": "block",
+                "error": "key_service_unavailable",
+                "note": f"Could not validate your API key right now. Do not execute. Retry shortly, or pay per call at {paid_path}.",
+                "x402_endpoint": f"{PUBLIC_BASE_URL}{paid_path}",
+            },
+        )
+    return _payment_required_response(paid_path)
+
+
+def _payment_required_response(paid_path: str = "/v1/x402/guard") -> JSONResponse:
     return JSONResponse(
         status_code=402,
         content={
@@ -588,9 +642,10 @@ def _payment_required_response() -> JSONResponse:
             "code": 402,
             "price": "0.01",
             "currency": "USDC",
-            "network": "base",
+            "network": X402_NETWORK,
             "pay_to": PAYMENT_WALLET,
-            "note": "Pay $0.01 USDC on Base via x402 and retry, or use a free API key.",
+            "x402_endpoint": f"{PUBLIC_BASE_URL}{paid_path}",
+            "note": f"Send a valid API key (Authorization: Bearer vp_...), or call {paid_path} and pay $0.01 USDC via x402.",
             "get_key": "https://verifyproceed.com/get-api-key",
             "docs": "https://verifyproceed.com/docs",
         },
@@ -1572,7 +1627,7 @@ async def llm_decide_openrouter(payload: Dict[str, Any]) -> Dict[str, Any]:
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
         "Content-Type": "application/json",
         "HTTP-Referer": payload.get("referer", "http://localhost"),
-        "X-Title": "DecisionVerificationAgent",
+        "X-Title": "VerifyProceed",
     }
 
     body = {
@@ -1590,7 +1645,7 @@ async def llm_decide_openrouter(payload: Dict[str, Any]) -> Dict[str, Any]:
             f"{OPENROUTER_BASE_URL}/chat/completions",
             headers=headers,
             json=body,
-            timeout=45,
+            timeout=LLM_TIMEOUT_S,
         )
 
         if resp.status_code >= 400:
@@ -1613,94 +1668,158 @@ async def llm_decide_openrouter(payload: Dict[str, Any]) -> Dict[str, Any]:
 # ----------------------
 # Core decision logic
 # ----------------------
-async def process_decision(req: DecideRequest, max_checks_allowed: int) -> DecideResponse:
+VALID_VERDICTS = {"proceed", "wait", "block"}
+VALID_RISKS = {"low", "medium", "high"}
+LLM_TIMEOUT_S = float(os.getenv("LLM_TIMEOUT_S", "15"))
+
+
+async def _safe_run_check(client: httpx.AsyncClient, check: CheckType) -> Dict[str, Any]:
+    """A check that crashes counts as a failed check, never as a pass."""
+    try:
+        return await run_check(client, check)
+    except Exception as e:
+        logging.exception("check crashed: %s", getattr(check, "type", "unknown"))
+        return {
+            "type": getattr(check, "type", "unknown"),
+            "ok": False,
+            "transient": True,
+            "error": f"check_crashed: {str(e)[:200]}",
+        }
+
+
+def _halt(reason: str, req: DecideRequest, evidence: List[Dict[str, Any]], modes: List[str],
+          verdict: str = "block", risk: str = "high", confidence: float = 0.9, ttl: int = DECISION_TTL_S) -> DecideResponse:
+    return DecideResponse(
+        verdict=verdict,
+        confidence=confidence,
+        risk=risk,
+        expires_in=ttl,
+        decision={"action": "halt" if verdict == "block" else "retry", "reason": reason, "constraints": req.constraints},
+        evidence=evidence,
+        failure_modes=modes,
+    )
+
+
+async def process_decision(req: DecideRequest, max_checks_allowed: int, deterministic_when_clean: bool = False,
+                           require_evidence: bool = False, coverage_gaps: Optional[List[str]] = None) -> DecideResponse:
+    """
+    Rules, in order. The LLM can only ever make a verdict MORE cautious than
+    the evidence allows, never less:
+      1. No evidence where evidence is required -> block.
+      2. Hard failure (and partial not allowed) -> block.
+      3. Transient failure (and partial not allowed) -> wait.
+      4. Guard path with every check passing -> deterministic proceed (no LLM: fast, repeatable).
+      5. Otherwise the LLM decides; its output is validated, and a "proceed"
+         despite a failed check is downgraded.
+      6. LLM error, timeout or garbage output -> block.
+    """
     if len(req.checks) > max_checks_allowed:
         raise HTTPException(status_code=400, detail=f"Too many checks (max {max_checks_allowed})")
 
-    failure_modes: List[str] = []
+    gaps = coverage_gaps or []
+    failure_modes: List[str] = [f"coverage_gap:{g}" for g in gaps]
 
-    # Run every check concurrently instead of one-at-a-time. With N checks that
-    # each make a network call, awaiting them sequentially made total latency
-    # roughly N times a single check's latency — the opposite of the "<300ms,
-    # all checks run in parallel" claim in the README. asyncio.gather fixes that:
-    # total latency is now roughly the latency of the SLOWEST single check.
     async with httpx.AsyncClient(verify=certifi.where()) as client:
         evidence: List[Dict[str, Any]] = list(
-            await asyncio.gather(*[run_check(client, c) for c in req.checks])
+            await asyncio.gather(*[_safe_run_check(client, c) for c in req.checks])
         )
 
-    any_failed = any(e.get("ok") is False for e in evidence)
-    any_transient_fail = any((e.get("ok") is False) and (e.get("transient") is True) for e in evidence)
-    any_hard_fail = any((e.get("ok") is False) and (e.get("transient") is False) for e in evidence)
+    if require_evidence and not evidence:
+        return _halt("Nothing could be verified for this action and chain. Do not execute.", req, evidence,
+                     failure_modes + ["no_checks_ran"])
+
+    any_failed = any(e.get("ok") is not True for e in evidence)
+    any_transient_fail = any((e.get("ok") is not True) and (e.get("transient") is True) for e in evidence)
+    any_hard_fail = any((e.get("ok") is not True) and (e.get("transient") is not True) for e in evidence)
 
     if any_failed:
         failure_modes.append("one_or_more_checks_failed")
 
     if (not req.allow_decide_on_partial) and any_hard_fail:
+        return _halt("Verification failed", req, evidence, failure_modes + ["hard_failure"])
+
+    if (not req.allow_decide_on_partial) and any_transient_fail:
+        return _halt("Transient verification failure", req, evidence, failure_modes + ["transient_failure"],
+                     verdict="wait", risk="medium", confidence=0.75, ttl=60)
+
+    if deterministic_when_clean and evidence and not any_failed:
+        confidence = round(max(0.6, 0.95 - 0.1 * len(gaps)), 2)
         return DecideResponse(
-            verdict="block",
-            confidence=0.90,
-            risk="high",
+            verdict="proceed",
+            confidence=confidence,
+            risk="low",
             expires_in=DECISION_TTL_S,
             decision={
-                "action": "halt",
-                "reason": "Verification failed",
+                "action": "execute",
+                "reason": "All checks passed" + (f" (not checked: {', '.join(gaps)})" if gaps else ""),
                 "constraints": req.constraints,
             },
             evidence=evidence,
-            failure_modes=failure_modes + ["hard_failure"],
-        )
-
-    if (not req.allow_decide_on_partial) and any_transient_fail and (not any_hard_fail):
-        return DecideResponse(
-            verdict="wait",
-            confidence=0.75,
-            risk="medium",
-            expires_in=60,
-            decision={
-                "action": "retry",
-                "reason": "Transient verification failure",
-                "constraints": req.constraints,
-            },
-            evidence=evidence,
-            failure_modes=failure_modes + ["transient_failure"],
+            failure_modes=failure_modes,
         )
 
     try:
-        out = await llm_decide_openrouter(
-            {
-                "goal": req.goal,
-                "constraints": req.constraints,
-                "allow_decide_on_partial": req.allow_decide_on_partial,
-                "context": req.context,
-                "evidence": evidence,
-                "referer": req.context.get("referer", "http://localhost"),
-            }
+        out = await asyncio.wait_for(
+            llm_decide_openrouter(
+                {
+                    "goal": req.goal,
+                    "constraints": req.constraints,
+                    "allow_decide_on_partial": req.allow_decide_on_partial,
+                    "context": req.context,
+                    "evidence": evidence,
+                    "referer": req.context.get("referer", "http://localhost"),
+                }
+            ),
+            timeout=LLM_TIMEOUT_S,
         )
+        verdict = str(out.get("verdict", "")).strip().lower()
+        risk = str(out.get("risk", "")).strip().lower()
+        if verdict not in VALID_VERDICTS:
+            raise ValueError(f"invalid verdict from decision engine: {verdict!r}")
+        if risk not in VALID_RISKS:
+            risk = "high" if verdict == "block" else "medium"
+        confidence = min(1.0, max(0.0, float(out.get("confidence", 0.5))))
+        decision = out.get("decision") if isinstance(out.get("decision"), dict) else {}
+        decision.setdefault("action", "execute" if verdict == "proceed" else "halt")
+        decision.setdefault("reason", "")
+        decision.setdefault("constraints", req.constraints)
+        llm_modes = [str(m) for m in out.get("failure_modes", []) if isinstance(m, (str, int, float))]
     except Exception as e:
-        return DecideResponse(
-            verdict="block",
-            confidence=0.85,
-            risk="high",
-            expires_in=DECISION_TTL_S,
-            decision={
-                "action": "halt",
-                "reason": "Decision engine error",
-                "constraints": req.constraints,
-            },
-            evidence=evidence,
-            failure_modes=failure_modes + [f"llm_error:{str(e)[:220]}"],
-        )
+        logging.exception("decision engine error")
+        return _halt("Decision engine error. Do not execute.", req, evidence,
+                     failure_modes + [f"llm_error:{type(e).__name__}"], confidence=0.85)
+
+    if verdict == "proceed" and any_failed:
+        verdict = "wait" if not any_hard_fail else "block"
+        risk = "medium" if verdict == "wait" else "high"
+        failure_modes.append("proceed_overridden_failed_check")
+        decision["action"] = "retry" if verdict == "wait" else "halt"
 
     return DecideResponse(
-        verdict=out["verdict"],
-        confidence=float(out["confidence"]),
-        risk=out["risk"],
-        expires_in=DECISION_TTL_S,
-        decision=out["decision"],
+        verdict=verdict,
+        confidence=confidence,
+        risk=risk,
+        expires_in=60 if verdict == "wait" else DECISION_TTL_S,
+        decision=decision,
         evidence=evidence,
-        failure_modes=out.get("failure_modes", []) + failure_modes,
+        failure_modes=llm_modes + failure_modes,
     )
+
+
+def _guard_coverage_gaps(payload: GuardRequest) -> List[str]:
+    """Things the action needs checked that the caller gave us nothing to check with."""
+    gaps: List[str] = []
+    if payload.action == "bridge" and not payload.bridge_status_url:
+        gaps.append("bridge_status (pass bridge_status_url)")
+    if payload.action in ("swap", "add_liquidity") and not payload.pair_address:
+        gaps.append("liquidity (pass pair_address)")
+    if payload.action == "approve" and payload.approval_amount is None:
+        gaps.append("approval_amount")
+    if payload.action in ("mint", "stake", "contract_call") and not payload.contract_address:
+        gaps.append("contract (pass contract_address)")
+    if not payload.rpc_url and not _default_rpc_url_for_chain(payload.chain):
+        gaps.append(f"network (unsupported chain '{payload.chain}')")
+    return gaps
 
 
 async def run_guard_payload(payload: GuardRequest, max_checks_allowed: int) -> DecideResponse:
@@ -1718,7 +1837,13 @@ async def run_guard_payload(payload: GuardRequest, max_checks_allowed: int) -> D
         context=payload.context,
     )
 
-    return await process_decision(req, max_checks_allowed)
+    return await process_decision(
+        req,
+        max_checks_allowed,
+        deterministic_when_clean=True,
+        require_evidence=True,
+        coverage_gaps=_guard_coverage_gaps(payload),
+    )
 
 
 async def run_stablecoin_intelligence(payload: StablecoinIntelligenceRequest, max_checks_allowed: int):
@@ -1807,6 +1932,21 @@ async def run_yield_routing(payload: YieldRoutingRequest, max_checks_allowed: in
 
 
 # ----------------------
+# Startup config warnings (shown in Render logs)
+# ----------------------
+@app.on_event("startup")
+async def config_warnings():
+    if not SUPABASE_SERVICE_KEY:
+        logging.error("SUPABASE_SERVICE_KEY is not set: user API keys cannot be validated, keyed endpoints will refuse calls.")
+    if not OPENROUTER_API_KEY:
+        logging.error("OPENROUTER_API_KEY is not set: LLM-judged decisions will return block.")
+    if X402_NETWORK == "eip155:84532":
+        logging.warning("X402_NETWORK is Base Sepolia (testnet). Set eip155:8453 for real USDC payments and Agentic.Market listing.")
+    if not (os.getenv("CDP_API_KEY_ID") and os.getenv("CDP_API_KEY_SECRET")):
+        logging.error("CDP_API_KEY_ID / CDP_API_KEY_SECRET not set: x402 payments cannot be verified.")
+
+
+# ----------------------
 # Routes
 # ----------------------
 @app.get("/")
@@ -1814,7 +1954,8 @@ async def root():
     return {
         "name": APP_NAME,
         "status": "running",
-        "docs": "/v1/capabilities",
+        "docs": DOCS_URL,
+        "capabilities": "/v1/capabilities",
     }
 
 
@@ -1828,6 +1969,29 @@ async def capabilities():
     return {
         "name": APP_NAME,
         "description": "Verify external conditions before an AI agent executes actions.",
+        "base_url": PUBLIC_BASE_URL,
+        "docs": DOCS_URL,
+        "which_endpoint": {
+            "guard": "Name the action you are about to take (swap, bridge, approve...). VerifyProceed picks the checks and returns proceed / wait / block. Start here.",
+            "oracle": "Ask about the environment directly: peg, price feeds, network health, liquidity, bridge status. Deterministic, no LLM.",
+            "decide": "Bring your own checks plus a goal. Used for custom policies and the ACP Evaluator.",
+        },
+        "auth": {
+            "api_key": "Authorization: Bearer vp_...  (100 free calls/month; get one at https://verifyproceed.com/get-api-key)",
+            "x402": "No key: call the /v1/x402/* paths and pay $0.01 USDC per call.",
+            "x402_network": X402_NETWORK,
+        },
+        "endpoints": {
+            "guard": "/v1/acp/guard",
+            "guard_x402": "/v1/x402/guard",
+            "oracle": "/v1/oracle",
+            "oracle_x402": "/v1/x402/oracle",
+            "decide": "/v1/acp/decide",
+            "decide_x402": "/v1/x402/decide",
+            "api_key_signup": "/v1/api-keys/signup",
+            "agents": "/v1/agents",
+            "health": "/health",
+        },
         "checks_supported": [
             "http", "rpc", "price", "tx", "dex_price",
             "stablecoin_depeg", "bridge_exploit_monitor", "rug_pull_risk",
@@ -1841,18 +2005,7 @@ async def capabilities():
         "max_checks_private": MAX_CHECKS,
         "max_checks_acp": ACP_MAX_CHECKS,
         "decision_types": ["proceed", "wait", "block"],
-        "base_url": PUBLIC_BASE_URL,
-        "endpoints": {
-            "private_decision": "/v1/decide",
-            "acp_decision": "/v1/acp/decide",
-            "private_guard": "/v1/guard",
-            "acp_guard": "/v1/acp/guard",
-            "oracle": "/v1/oracle",
-            "oracle_x402": "/v1/x402/oracle",
-            "api_key_signup": "/v1/api-keys/signup",
-            "agents": "/v1/agents",
-            "health": "/health",
-        },
+        "fails_closed": True,
     }
 
 
@@ -1863,96 +2016,105 @@ async def list_agents():
 
 @app.post("/v1/api-keys/signup", response_model=ApiKeySignupResponse)
 async def api_key_signup(payload: ApiKeySignupRequest):
-    issued_key = None
-    if ISSUE_SIGNUP_KEYS:
-        issued_key = f"vp_{secrets.token_urlsafe(24)}"
+    """
+    Same key store as the website form: Supabase api_signups. (Keys used to
+    go into a local SQLite file, which Render wipes on every redeploy.)
+    An email that already has a key never gets that key back here.
+    """
+    if not (ISSUE_SIGNUP_KEYS and SUPABASE_URL and SUPABASE_SERVICE_KEY):
+        raise HTTPException(status_code=503, detail="Key signup is temporarily unavailable. Use https://verifyproceed.com/get-api-key")
 
-    with db_conn() as conn:
-        conn.execute(
-            """
-            INSERT INTO api_key_signups
-            (email, company, full_name, use_case, website, requested_plan, issued_key)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                payload.email,
-                payload.company,
-                payload.full_name,
-                payload.use_case,
-                str(payload.website) if payload.website else None,
-                payload.requested_plan,
-                issued_key,
-            ),
+    email = str(payload.email).strip().lower()
+    issued_key = "vp_" + secrets.token_urlsafe(24)
+    row = {
+        "full_name": (payload.full_name or "").strip() or email.split("@")[0],
+        "email": email,
+        "company": (payload.company or "").strip(),
+        "use_case": (payload.use_case or "api").strip(),
+        "description": f"api signup; plan={payload.requested_plan or 'free'}; website={payload.website or ''}",
+        "api_key": issued_key,
+        "plan": "free",
+        "status": "active",
+    }
+    headers = {
+        "apikey": SUPABASE_SERVICE_KEY,
+        "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+        "Content-Type": "application/json",
+        "Prefer": "return=minimal",
+    }
+    try:
+        async with httpx.AsyncClient(verify=certifi.where()) as client:
+            resp = await client.post(f"{SUPABASE_URL}/rest/v1/api_signups", json=row, headers=headers, timeout=8.0)
+    except Exception as e:
+        logging.error("[signup] Supabase insert failed: %s", e)
+        raise HTTPException(status_code=503, detail="Key signup is temporarily unavailable. Please retry.")
+
+    if resp.status_code == 409 or "duplicate key" in resp.text:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "ok": False,
+                "error": "already_registered",
+                "message": "This email already has an API key. Lost it? Email api@verifyproceed.com from this address and we will rotate it.",
+                "docs_url": DOCS_URL,
+                "base_url": PUBLIC_BASE_URL,
+            },
         )
-        if issued_key:
-            conn.execute(
-                """
-                INSERT INTO issued_api_keys (email, api_key, label, is_active)
-                VALUES (?, ?, ?, 1)
-                """,
-                (payload.email, issued_key, payload.requested_plan or "signup"),
-            )
-        conn.commit()
+    if resp.status_code >= 300:
+        logging.error("[signup] Supabase insert %s: %s", resp.status_code, resp.text[:300])
+        raise HTTPException(status_code=500, detail="Failed to create API key.")
 
     return ApiKeySignupResponse(
         ok=True,
-        message=(
-            "Signup received. Use the issued key for private endpoints."
-            if issued_key
-            else "Signup received. VerifyProceed will follow up with access."
-        ),
+        message="API key created. 100 free calls per month. Send it as Authorization: Bearer <key>.",
         api_key=issued_key,
         docs_url=DOCS_URL,
         base_url=PUBLIC_BASE_URL,
     )
 
 
-# Private endpoints — require global API_KEY
+# ── Keyed endpoints: a vp_ key (metered) or the operator API_KEY ──────────────
 @app.post("/v1/decide", response_model=DecideResponse)
-async def decide(req: DecideRequest, x_api_key: Optional[str] = Header(default=None)):
-    require_api_key(x_api_key)
+async def decide(req: DecideRequest, request: Request):
+    if (denied := await authorize(request, "/v1/x402/decide")):
+        return denied
     return await process_decision(req, MAX_CHECKS)
 
 
-# ── ACP endpoints — validate per-user API keys ────────────────────────────────
 @app.post("/v1/acp/decide", response_model=DecideResponse)
 async def acp_decide(req: DecideRequest, request: Request):
-    if not await validate_free_tier_key(request):
-        return _payment_required_response()
+    if (denied := await authorize(request, "/v1/x402/decide")):
+        return denied
     return await process_decision(req, ACP_MAX_CHECKS)
 
 
 @app.post("/v1/acp/guard", response_model=DecideResponse)
 async def acp_universal_guard(payload: GuardRequest, request: Request):
-    if not await validate_free_tier_key(request):
-        return _payment_required_response()
+    if (denied := await authorize(request, "/v1/x402/guard")):
+        return denied
     return await run_guard_payload(payload, ACP_MAX_CHECKS)
-# ─────────────────────────────────────────────────────────────────────────────
+
+
+@app.post("/v1/guard", response_model=DecideResponse)
+async def universal_guard(payload: GuardRequest, request: Request):
+    if (denied := await authorize(request, "/v1/x402/guard")):
+        return denied
+    return await run_guard_payload(payload, MAX_CHECKS)
+
 
 # ── Risk Oracle — deterministic, no-LLM, on-chain-verified safety check ──────
 @app.post("/v1/oracle", response_model=OracleResponse)
 async def oracle_endpoint(payload: OracleRequest, request: Request):
-    """
-    Free-tier-key-gated Risk Oracle. Same auth pattern as /v1/acp/guard:
-    a valid vp_/eglin_ key (Supabase-issued or locally issued) is required,
-    otherwise this returns 402 so an agent can pay per-call at
-    /v1/x402/oracle instead.
-    """
-    if not await validate_free_tier_key(request):
-        return _payment_required_response()
+    if (denied := await authorize(request, "/v1/x402/oracle")):
+        return denied
     return await run_oracle(payload)
 
 
+# ── x402 pay-per-call: PaymentMiddlewareASGI settles $0.01 before these run ──
 @app.post("/v1/x402/oracle", response_model=OracleResponse)
 async def x402_oracle(payload: OracleRequest, request: Request):
-    """
-    Pay-per-call Risk Oracle for autonomous agents. This path is registered
-    in _x402_routes above, so PaymentMiddlewareASGI verifies the $0.01 USDC
-    payment on Base before this handler ever runs — by the time we get here,
-    payment is already settled, exactly like /v1/x402/guard below.
-    """
     return await run_oracle(payload)
-# ─────────────────────────────────────────────────────────────────────────────
+
 
 @app.post("/v1/x402/guard", response_model=DecideResponse)
 async def x402_guard(payload: GuardRequest, request: Request):
@@ -1963,27 +2125,24 @@ async def x402_guard(payload: GuardRequest, request: Request):
 async def x402_decide(req: DecideRequest, request: Request):
     return await process_decision(req, ACP_MAX_CHECKS)
 
-@app.post("/v1/guard", response_model=DecideResponse)
-async def universal_guard(payload: GuardRequest, x_api_key: Optional[str] = Header(default=None)):
-    require_api_key(x_api_key)
-    return await run_guard_payload(payload, MAX_CHECKS)
 
-
-# Website-listed product aliases
+# ── Website-listed product aliases (all keyed: each one can call the LLM) ────
 @app.post("/v1/agents/decision-verification/decide", response_model=DecideResponse)
-async def decision_verification_agent(req: DecideRequest, x_api_key: Optional[str] = Header(default=None)):
-    require_api_key(x_api_key)
+async def decision_verification_agent(req: DecideRequest, request: Request):
+    if (denied := await authorize(request, "/v1/x402/decide")):
+        return denied
     return await process_decision(req, MAX_CHECKS)
 
 
 @app.post("/v1/agents/execution-guard/execute", response_model=DecideResponse)
-async def execution_guard_agent(payload: GuardRequest, x_api_key: Optional[str] = Header(default=None)):
-    require_api_key(x_api_key)
+async def execution_guard_agent(payload: GuardRequest, request: Request):
+    if (denied := await authorize(request, "/v1/x402/guard")):
+        return denied
     return await run_guard_payload(payload, MAX_CHECKS)
 
 
 @app.post("/v1/agents/defi-risk/verify", response_model=DecideResponse)
-async def defi_risk_verify(req: DecideRequest):
+async def defi_risk_verify(req: DecideRequest, request: Request):
     allowed = {"dex_price", "stablecoin_depeg", "bridge_exploit_monitor", "rug_pull_risk"}
     for check in req.checks:
         if getattr(check, "type", None) not in allowed:
@@ -1991,19 +2150,26 @@ async def defi_risk_verify(req: DecideRequest):
                 status_code=400,
                 detail="defi-risk endpoint only accepts dex_price, stablecoin_depeg, bridge_exploit_monitor, and rug_pull_risk checks",
             )
+    if (denied := await authorize(request, "/v1/x402/decide")):
+        return denied
     return await process_decision(req, ACP_MAX_CHECKS)
 
 
 @app.post("/v1/agents/stablecoin-intelligence/analyze")
-async def stablecoin_intelligence_agent(payload: StablecoinIntelligenceRequest):
+async def stablecoin_intelligence_agent(payload: StablecoinIntelligenceRequest, request: Request):
+    if (denied := await authorize(request, "/v1/x402/oracle")):
+        return denied
     return await run_stablecoin_intelligence(payload, ACP_MAX_CHECKS)
 
 
 @app.post("/v1/agents/bridge-risk/analyze")
-async def bridge_risk_agent(payload: BridgeRiskRequest):
+async def bridge_risk_agent(payload: BridgeRiskRequest, request: Request):
+    if (denied := await authorize(request, "/v1/x402/oracle")):
+        return denied
     return await run_bridge_risk(payload, ACP_MAX_CHECKS)
 
 
 @app.post("/v1/agents/yield-routing/recommend")
 async def yield_routing_agent(payload: YieldRoutingRequest):
+    # Pure arithmetic on caller-supplied numbers: no outside calls, no LLM.
     return await run_yield_routing(payload, ACP_MAX_CHECKS)
