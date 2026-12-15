@@ -108,7 +108,7 @@ _x402_routes = {
             "(swap, transfer, bridge, approve, yield_deposit, add_liquidity, mint, stake, contract_call) and "
             "VerifyProceed checks RPC freshness, stablecoin peg, pool liquidity and age, approval size and "
             "contract verification, then returns PROCEED, WAIT or BLOCK with the evidence for each check. "
-            "Fails closed: errors and missing evidence return BLOCK. Base, Ethereum, Arbitrum, Optimism, Polygon."
+            "Fails closed: errors and missing evidence return BLOCK. Base, Ethereum, Arbitrum, Optimism, Polygon, BNB Smart Chain (bsc)."
         ),
         extensions=declare_discovery_extension(
             body_type="json",
@@ -121,7 +121,7 @@ _x402_routes = {
                                  "approve", "mint", "stake", "add_liquidity", "contract_call"],
                         "description": "The on-chain action your agent is about to take.",
                     },
-                    "chain": {"type": "string", "description": "base, ethereum, arbitrum, optimism or polygon (or pass rpc_url).", "default": "base"},
+                    "chain": {"type": "string", "description": "base, ethereum, arbitrum, optimism, polygon or bsc (or pass rpc_url).", "default": "base"},
                     "amount_usd": {"type": "number", "description": "Size of the action in USD."},
                     "pair_address": {"type": "string", "description": "DEX pair to check liquidity, age and rug-pull risk (swap, add_liquidity)."},
                     "spender": {"type": "string", "description": "Address receiving the approval (approve)."},
@@ -670,7 +670,7 @@ def _payment_required_response(paid_path: str = "/v1/x402/guard") -> JSONRespons
             "docs": "https://verifyproceed.com/docs",
         },
     )
-# ─────────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────
 
 
 # ----------------------
@@ -701,6 +701,7 @@ def _default_rpc_url_for_chain(chain: Optional[str]) -> Optional[str]:
         "arbitrum": "https://arbitrum-one-rpc.publicnode.com",
         "optimism": "https://optimism-rpc.publicnode.com",
         "polygon": "https://polygon-bor-rpc.publicnode.com",
+        "bsc": "https://bsc-dataseed.bnbchain.org",  # BNB Smart Chain, official public endpoint
     }
     return mapping.get((chain or "").lower())
 
@@ -778,7 +779,7 @@ async def fetch_price(
         print(f"[defillama] fallback failed: {e}")
 
     return None, 429
-# ─────────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────
 
 
 def build_guard_checks(payload: GuardRequest) -> List[CheckType]:
@@ -2018,7 +2019,7 @@ def _coverage_payload() -> Dict[str, Any]:
     return {
         "guard": vp_coverage.guard_coverage(
             GuardRequest, build_guard_checks, _default_rpc_url_for_chain,
-            ["base", "ethereum", "arbitrum", "optimism", "polygon"],
+            ["base", "ethereum", "arbitrum", "optimism", "polygon", "bsc"],
         ),
         "oracle": vp_coverage.oracle_coverage(
             oracle.CHAINLINK_FEEDS, oracle.SYMBOL_TO_COINGECKO_ID, oracle.FEED_ALIASES,
