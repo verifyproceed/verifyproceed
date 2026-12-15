@@ -107,6 +107,10 @@ SYMBOL_TO_COINGECKO_ID = {
     "CBETH": "coinbase-wrapped-staked-eth",
 }
 
+# Wrapped assets that track their underlying 1:1 and can use its Chainlink feed.
+# (cbETH is NOT here: it accrues staking yield and trades above ETH.)
+FEED_ALIASES = {"WETH": "ETH"}
+
 # Assets whose "correct" price is $1.00 — these get a peg-deviation check
 # in addition to (or instead of) a plain price-feed-health check.
 STABLECOIN_SYMBOLS = {"USDC", "USDT", "DAI", "USDE", "FRAX", "LUSD", "USDS"}
@@ -370,7 +374,7 @@ async def check_asset(client: httpx.AsyncClient, chain: str, symbol: str) -> Dic
     """
     symbol_upper = symbol.upper()
     coingecko_id = SYMBOL_TO_COINGECKO_ID.get(symbol_upper)
-    feed_cfg = CHAINLINK_FEEDS.get(chain, {}).get(symbol_upper)
+    feed_cfg = CHAINLINK_FEEDS.get(chain, {}).get(FEED_ALIASES.get(symbol_upper, symbol_upper))
     rpc_url = DEFAULT_RPC_BY_CHAIN.get(chain)
 
     onchain: Dict[str, Any] = {"ok": False, "configured": False}
@@ -672,6 +676,10 @@ async def run_oracle(payload: OracleRequest) -> OracleResponse:
     failure_modes: List[str] = []
 
     verified_any = any(st in ("pass", "warn", "fail") for st in all_statuses)
+    # Every requested asset needs its own verified evidence. A healthy RPC says
+    # nothing about the asset, so an asset with only an off-chain price
+    # (price_feed_status == "skip") can never produce a proceed.
+    unverified_assets = [r.get("symbol", "?") for r in asset_results if r.get("price_feed_status") == "skip"]
 
     if not verified_any:
         # Nothing could be checked (unsupported chain, unknown assets): an
@@ -686,6 +694,13 @@ async def run_oracle(payload: OracleRequest) -> OracleResponse:
     elif "fail" in all_statuses:
         verdict, risk, confidence = "block", "high", 0.9
         failure_modes.append("hard_failure")
+    elif unverified_assets:
+        verdict, risk, confidence = "block", "high", 0.85
+        failure_modes.append("asset_not_verified")
+        reasons.append(
+            f"no on-chain price feed for {', '.join(unverified_assets)} on {chain}; "
+            "an off-chain price alone is not enough to proceed"
+        )
     elif "warn" in all_statuses:
         verdict, risk, confidence = "wait", "medium", 0.75
         failure_modes.append("soft_warning")

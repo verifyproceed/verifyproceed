@@ -28,7 +28,9 @@ from x402.http.types import RouteConfig
 from x402.mechanisms.evm.exact import ExactEvmServerScheme
 from x402.server import x402ResourceServer
 from x402.extensions.bazaar import declare_discovery_extension, OutputConfig
+import coverage as vp_coverage
 
+import oracle
 from oracle import OracleRequest, OracleResponse, run_oracle
 
 APP_NAME = "VerifyProceed API"
@@ -101,24 +103,53 @@ _x402_routes = {
         resource="https://api.verifyproceed.com/v1/x402/guard",
         accepts=[PaymentOption(scheme="exact", pay_to=PAYMENT_WALLET, price="$0.01", network=X402_NETWORK)],
         mime_type="application/json",
-        description="Pre-execution safety verification for on-chain agent actions. Returns a proceed, wait, or block verdict with a confidence score and per-check breakdown, before your agent executes.",
+        description=(
+            "Pre-execution safety check for AI agents before they move funds on-chain. Name the action "
+            "(swap, transfer, bridge, approve, yield_deposit, add_liquidity, mint, stake, contract_call) and "
+            "VerifyProceed checks RPC freshness, stablecoin peg, pool liquidity and age, approval size and "
+            "contract verification, then returns PROCEED, WAIT or BLOCK with the evidence for each check. "
+            "Fails closed: errors and missing evidence return BLOCK. Base, Ethereum, Arbitrum, Optimism, Polygon."
+        ),
         extensions=declare_discovery_extension(
             body_type="json",
-            input={"action": "swap", "chain": "base"},
+            input={"action": "swap", "chain": "base", "amount_usd": 5000, "pair_address": "0x..."},
             input_schema={
                 "properties": {
-                    "action": {"type": "string"},
-                    "chain": {"type": "string"},
+                    "action": {
+                        "type": "string",
+                        "enum": ["swap", "transfer", "bridge", "yield_deposit", "generic",
+                                 "approve", "mint", "stake", "add_liquidity", "contract_call"],
+                        "description": "The on-chain action your agent is about to take.",
+                    },
+                    "chain": {"type": "string", "description": "base, ethereum, arbitrum, optimism or polygon (or pass rpc_url).", "default": "base"},
+                    "amount_usd": {"type": "number", "description": "Size of the action in USD."},
+                    "pair_address": {"type": "string", "description": "DEX pair to check liquidity, age and rug-pull risk (swap, add_liquidity)."},
+                    "spender": {"type": "string", "description": "Address receiving the approval (approve)."},
+                    "approval_amount": {"type": "string", "description": "Approval amount as an integer string (approve)."},
+                    "known_safe_addresses": {"type": "array", "items": {"type": "string"}, "description": "Your allowlist of spenders."},
+                    "contract_address": {"type": "string", "description": "Contract to check for published source (mint, stake, contract_call)."},
+                    "bridge_status_url": {"type": "string", "description": "Bridge status page to monitor (bridge)."},
+                    "strict_mode": {"type": "boolean", "default": True, "description": "Block when any required evidence is missing."},
                 },
                 "required": ["action"],
             },
             output=OutputConfig(
-                example={"verdict": "proceed", "confidence": 0.94, "risk": "low"},
+                example={
+                    "verdict": "block",
+                    "confidence": 0.9,
+                    "risk": "high",
+                    "expires_in": 30,
+                    "failure_modes": ["hard_failure"],
+                    "evidence": [{"type": "rug_pull_risk", "ok": False, "detail": "pair is 3h old, liquidity $12,400"}],
+                },
                 schema={
                     "properties": {
-                        "verdict": {"type": "string"},
+                        "verdict": {"type": "string", "enum": ["proceed", "wait", "block"]},
                         "confidence": {"type": "number"},
-                        "risk": {"type": "string"},
+                        "risk": {"type": "string", "enum": ["low", "medium", "high"]},
+                        "expires_in": {"type": "integer", "description": "Seconds this verdict stays valid."},
+                        "evidence": {"type": "array", "items": {"type": "object"}},
+                        "failure_modes": {"type": "array", "items": {"type": "string"}},
                     }
                 },
             ),
@@ -639,7 +670,7 @@ def _payment_required_response(paid_path: str = "/v1/x402/guard") -> JSONRespons
             "docs": "https://verifyproceed.com/docs",
         },
     )
-# ─────────────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────
 
 
 # ----------------------
@@ -747,7 +778,7 @@ async def fetch_price(
         print(f"[defillama] fallback failed: {e}")
 
     return None, 429
-# ─────────────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────
 
 
 def build_guard_checks(payload: GuardRequest) -> List[CheckType]:
@@ -1476,8 +1507,11 @@ async def run_approval_check(check: VerifyApprovalCheck) -> Dict[str, Any]:
     UINT256_MAX = 2**256 - 1
     try:
         amount_int = int(check.amount)
-        # Treat both the literal max value and any absurdly large number as "unlimited"
-        is_unlimited = amount_int >= UINT256_MAX // 2
+        if amount_int < 0 or amount_int > UINT256_MAX:
+            error = "Approval amount is out of range"
+        else:
+            # Treat both the literal max value and any absurdly large number as "unlimited"
+            is_unlimited = amount_int >= UINT256_MAX // 2
     except (TypeError, ValueError):
         error = "Could not parse approval amount as an integer"
 
@@ -1485,7 +1519,8 @@ async def run_approval_check(check: VerifyApprovalCheck) -> Dict[str, Any]:
     known_safe_lower = [a.lower() for a in check.known_safe_addresses]
     spender_is_known_safe = bool(spender_lower) and spender_lower in known_safe_lower
 
-    ok = (not is_unlimited) or spender_is_known_safe
+    # Fail closed: an amount we could not read or validate never passes.
+    ok = (error is None) and ((not is_unlimited) or spender_is_known_safe)
     latency_ms = int((time.time() - t0) * 1000)
     return {
         "type": "approval_amount",
@@ -1979,6 +2014,24 @@ async def health():
     return {"ok": True, "name": APP_NAME}
 
 
+def _coverage_payload() -> Dict[str, Any]:
+    return {
+        "guard": vp_coverage.guard_coverage(
+            GuardRequest, build_guard_checks, _default_rpc_url_for_chain,
+            ["base", "ethereum", "arbitrum", "optimism", "polygon"],
+        ),
+        "oracle": vp_coverage.oracle_coverage(
+            oracle.CHAINLINK_FEEDS, oracle.SYMBOL_TO_COINGECKO_ID, oracle.FEED_ALIASES,
+        ),
+    }
+
+
+@app.get("/v1/coverage")
+async def coverage_matrix():
+    """Exactly what Guard and the Oracle verify, generated from the code. No auth needed."""
+    return _coverage_payload()
+
+
 @app.get("/v1/capabilities")
 async def capabilities():
     return {
@@ -2006,7 +2059,9 @@ async def capabilities():
             "api_key_signup": "/v1/api-keys/signup",
             "agents": "/v1/agents",
             "health": "/health",
+            "coverage": "/v1/coverage",
         },
+        "guard_limits": vp_coverage.GUARD_LIMITS,
         "checks_supported": [
             "http", "rpc", "price", "tx", "dex_price",
             "stablecoin_depeg", "bridge_exploit_monitor", "rug_pull_risk",

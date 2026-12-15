@@ -1,0 +1,16 @@
+{
+  "name": "@verifyproceed/sdk",
+  "version": "0.1.0",
+  "description": "Ask VerifyProceed Guard before your AI agent moves money on-chain. Returns proceed, wait or block with evidence. Fails closed.",
+  "type": "module",
+  "main": "src/index.js",
+  "types": "src/index.d.ts",
+  "exports": { ".": { "types": "./src/index.d.ts", "default": "./src/index.js" } },
+  "files": ["src", "README.md"],
+  "scripts": { "test": "node --test test/*.test.js" },
+  "keywords": ["ai-agents", "defi", "pre-execution", "safety", "x402", "base", "agentkit", "elizaos", "goat", "langchain"],
+  "homepage": "https://verifyproceed.com",
+  "repository": { "type": "git", "url": "https://github.com/verifyproceed/verifyproceed", "directory": "sdk/typescript" },
+  "license": "MIT",
+  "engines": { "node": ">=18" }
+}
