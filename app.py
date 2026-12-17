@@ -64,6 +64,8 @@ SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "")
 PAYMENT_WALLET = os.getenv("PAYMENT_WALLET", "0x9017DE667f3835b3A7cb2D50013F65fC3d408BbE")
 X402_NETWORK = os.getenv("X402_NETWORK", "eip155:84532")  # "eip155:84532" = Base Sepolia practice mode, "eip155:8453" = Base mainnet real money
 CDP_FACILITATOR_URL = os.getenv("CDP_FACILITATOR_URL", "https://api.cdp.coinbase.com/platform/v2/x402")
+# Price per paid x402 call, in USD (settled in USDC). Change it here or with the env var; nothing else needs editing.
+X402_PRICE_USD = os.getenv("X402_PRICE_USD", "0.001")
 
 # ── CoinGecko config ──────────────────────────────────────────────────────────
 COINGECKO_API_KEY = os.getenv("COINGECKO_API_KEY", "")
@@ -101,7 +103,7 @@ _resource_server.register(X402_NETWORK, ExactEvmServerScheme())
 _x402_routes = {
     "POST /v1/x402/guard": RouteConfig(
         resource="https://api.verifyproceed.com/v1/x402/guard",
-        accepts=[PaymentOption(scheme="exact", pay_to=PAYMENT_WALLET, price="$0.01", network=X402_NETWORK)],
+        accepts=[PaymentOption(scheme="exact", pay_to=PAYMENT_WALLET, price=f"${X402_PRICE_USD}", network=X402_NETWORK)],
         mime_type="application/json",
         description=(
             "Pre-execution safety check for AI agents before they move funds on-chain. Name the action "
@@ -157,7 +159,7 @@ _x402_routes = {
     ),
     "POST /v1/x402/decide": RouteConfig(
         resource="https://api.verifyproceed.com/v1/x402/decide",
-        accepts=[PaymentOption(scheme="exact", pay_to=PAYMENT_WALLET, price="$0.01", network=X402_NETWORK)],
+        accepts=[PaymentOption(scheme="exact", pay_to=PAYMENT_WALLET, price=f"${X402_PRICE_USD}", network=X402_NETWORK)],
         mime_type="application/json",
         description="Policy-driven pre-execution decision for autonomous agents, based on custom verification checks.",
         extensions=declare_discovery_extension(
@@ -180,7 +182,7 @@ _x402_routes = {
     ),
     "POST /v1/x402/oracle": RouteConfig(
         resource="https://api.verifyproceed.com/v1/x402/oracle",
-        accepts=[PaymentOption(scheme="exact", pay_to=PAYMENT_WALLET, price="$0.01", network=X402_NETWORK)],
+        accepts=[PaymentOption(scheme="exact", pay_to=PAYMENT_WALLET, price=f"${X402_PRICE_USD}", network=X402_NETWORK)],
         mime_type="application/json",
         description="Risk Oracle: on-chain price feed + network health + peg + liquidity + bridge status, in one deterministic call.",
         extensions=declare_discovery_extension(
@@ -636,7 +638,7 @@ def key_failure_response(check: KeyCheck, paid_path: str) -> JSONResponse:
                 "error": "monthly_limit_reached",
                 "used": check.detail.get("used"),
                 "monthly_limit": check.detail.get("monthly_limit"),
-                "note": f"Free calls for this month are used up. Pay per call at {paid_path} ($0.01 USDC via x402) or upgrade.",
+                "note": f"Free calls for this month are used up. Pay per call at {paid_path} (${X402_PRICE_USD} USDC via x402) or upgrade.",
                 "x402_endpoint": f"{PUBLIC_BASE_URL}{paid_path}",
                 "pricing": "https://verifyproceed.com/pricing",
             },
@@ -660,12 +662,12 @@ def _payment_required_response(paid_path: str = "/v1/x402/guard") -> JSONRespons
         content={
             "status": "payment_required",
             "code": 402,
-            "price": "0.01",
+            "price": X402_PRICE_USD,
             "currency": "USDC",
             "network": X402_NETWORK,
             "pay_to": PAYMENT_WALLET,
             "x402_endpoint": f"{PUBLIC_BASE_URL}{paid_path}",
-            "note": f"Send a valid API key (Authorization: Bearer vp_...), or call {paid_path} and pay $0.01 USDC via x402.",
+            "note": f"Send a valid API key (Authorization: Bearer vp_...), or call {paid_path} and pay ${X402_PRICE_USD} USDC via x402.",
             "get_key": "https://verifyproceed.com/get-api-key",
             "docs": "https://verifyproceed.com/docs",
         },
@@ -2047,7 +2049,8 @@ async def capabilities():
         },
         "auth": {
             "api_key": "Authorization: Bearer vp_...  (100 free calls/month; get one at https://verifyproceed.com/get-api-key)",
-            "x402": "No key: call the /v1/x402/* paths and pay $0.01 USDC per call.",
+            "x402": f"No key: call the /v1/x402/* paths and pay ${X402_PRICE_USD} USDC per call.",
+            "x402_price_usd": X402_PRICE_USD,
             "x402_network": X402_NETWORK,
         },
         "endpoints": {
@@ -2213,7 +2216,7 @@ async def oracle_endpoint(payload: OracleRequest, request: Request):
     return await run_oracle(payload)
 
 
-# ── x402 pay-per-call: PaymentMiddlewareASGI settles $0.01 before these run ──
+# ── x402 pay-per-call: PaymentMiddlewareASGI settles the price before these run ──
 @app.post("/v1/x402/oracle", response_model=OracleResponse)
 async def x402_oracle(payload: OracleRequest, request: Request):
     return await run_oracle(payload)
