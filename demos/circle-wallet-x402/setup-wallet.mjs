@@ -25,7 +25,7 @@ const w = wallets.data?.wallets?.[0];
 console.log('\nWallet created. Add these to .env:\n');
 console.log(`CIRCLE_WALLET_ID=${w?.id}`);
 console.log(`CIRCLE_WALLET_ADDRESS=${w?.address}`);
-console.log(`\nThen send a little USDC on ${CIRCLE_BLOCKCHAIN} to ${w?.address} (one Guard check costs 0.01 USDC; no gas token needed).\n`);
+console.log(`\nThen send a little USDC on ${CIRCLE_BLOCKCHAIN} to ${w?.address} (one Guard check costs 0.001 USDC; no gas token needed).\n`);
 
 function loadEnv() {
   if (!existsSync('.env')) return;

@@ -1,6 +1,6 @@
 # Circle wallet pays for a Guard check (x402)
 
-An AI agent holds USDC in a **Circle developer-controlled wallet**. Before it swaps, it asks VerifyProceed Guard whether it's safe and pays 0.01 USDC for the answer over **x402**. The private key never leaves Circle: x402 asks for an EIP-712 signature (a USDC `transferWithAuthorization`), and Circle's API signs it.
+An AI agent holds USDC in a **Circle developer-controlled wallet**. Before it swaps, it asks VerifyProceed Guard whether it's safe and pays 0.001 USDC for the answer over **x402**. The private key never leaves Circle: x402 asks for an EIP-712 signature (a USDC `transferWithAuthorization`), and Circle's API signs it.
 
 ```
 agent ──POST /v1/x402/guard──▶ VerifyProceed
@@ -20,10 +20,10 @@ agent ──POST /v1/x402/guard──▶ VerifyProceed
    Copy-Item .env.example .env   # then fill in CIRCLE_API_KEY and CIRCLE_ENTITY_SECRET
    ```
 3. Create the wallet: `npm run setup`. Paste the printed `CIRCLE_WALLET_ID` and `CIRCLE_WALLET_ADDRESS` into `.env`.
-4. Send about 0.10 USDC on Base to that address. You don't need gas: the facilitator pays it.
+4. Send about 0.05 USDC on Base to that address. You don't need gas: the facilitator pays it.
 5. Run `npm run demo`. It prints each step (request, 402, Circle signature, settlement, verdict), so you can screen-record it.
 
-**This spends real money.** By default it pays 0.01 USDC on Base mainnet to `api.verifyproceed.com`. To test for free, run VerifyProceed locally with `X402_NETWORK=eip155:84532`, then set `CIRCLE_BLOCKCHAIN=BASE-SEPOLIA`, `X402_NETWORK=eip155:84532` and `GUARD_URL=http://localhost:8000/v1/x402/guard`.
+**This spends real money.** By default it pays 0.001 USDC on Base mainnet to `api.verifyproceed.com`. To test for free, run VerifyProceed locally with `X402_NETWORK=eip155:84532`, then set `CIRCLE_BLOCKCHAIN=BASE-SEPOLIA`, `X402_NETWORK=eip155:84532` and `GUARD_URL=http://localhost:8000/v1/x402/guard`.
 
 ## Arc
 
