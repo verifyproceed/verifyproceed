@@ -232,7 +232,7 @@ curl -X POST https://api.verifyproceed.com/v1/oracle \
   -d '{"action":"swap","chain":"base","assets":["USDC","USDT"],"amount_usd":25000}'
 ```
 
-Autonomous agents can instead pay $0.01 USDC per call via x402 at
+Autonomous agents can instead pay $0.001 USDC per call via x402 at
 `POST /v1/x402/oracle` — no API key needed, same response shape.
 
 See `oracle.py` for the full implementation and `.env.example` for the
@@ -251,11 +251,11 @@ Chainlink feed addresses it reads from (`CHAINLINK_*` variables).
 | GET    | `/v1/agents`          | None          | Free      | List available agents                         |
 | POST   | `/v1/api-keys/signup` | None          | Free      | Get an API key (same store as the website)    |
 | POST   | `/v1/acp/guard`       | Bearer `vp_`  | Free tier | Guard: name the action, get a verdict         |
-| POST   | `/v1/x402/guard`      | x402          | $0.01     | Guard, pay per call, no key                   |
+| POST   | `/v1/x402/guard`      | x402          | $0.001    | Guard, pay per call, no key                   |
 | POST   | `/v1/oracle`          | Bearer `vp_`  | Free tier | Risk Oracle (deterministic, no LLM)           |
-| POST   | `/v1/x402/oracle`     | x402          | $0.01     | Risk Oracle, pay per call, no key             |
+| POST   | `/v1/x402/oracle`     | x402          | $0.001    | Risk Oracle, pay per call, no key             |
 | POST   | `/v1/acp/decide`      | Bearer `vp_`  | Free tier | Bring your own checks + goal (ACP Evaluator)  |
-| POST   | `/v1/x402/decide`     | x402          | $0.01     | Decide, pay per call, no key                  |
+| POST   | `/v1/x402/decide`     | x402          | $0.001    | Decide, pay per call, no key                  |
 
 ### Which endpoint should I use?
 
@@ -276,9 +276,9 @@ Chainlink feed addresses it reads from (`CHAINLINK_*` variables).
 | GET    | `/v1/capabilities`             | None           | Free      | Capability manifest         |
 | GET    | `/v1/agents`                   | None           | Free      | List available agents       |
 | POST   | `/v1/oracle`                   | Bearer         | Free tier | Risk Oracle (deterministic) |
-| POST   | `/v1/x402/oracle`              | x402           | $0.01     | Risk Oracle, pay-per-call   |
-| POST   | `/v1/acp/guard`                | Bearer or x402 | $0.01     | ACP pre-execution guard     |
-| POST   | `/v1/acp/decide`               | Bearer or x402 | $0.01     | ACP policy-driven decision  |
+| POST   | `/v1/x402/oracle`              | x402           | $0.001    | Risk Oracle, pay-per-call   |
+| POST   | `/v1/acp/guard`                | Bearer or x402 | $0.001    | ACP pre-execution guard     |
+| POST   | `/v1/acp/decide`               | Bearer or x402 | $0.001    | ACP policy-driven decision  |
 | POST   | `/functions/v1/guard`          | Bearer         | Free tier | Key-authenticated guard     |
 | POST   | `/functions/v1/oracle`         | Bearer         | Free tier | Key-authenticated oracle    |
 | POST   | `/functions/v1/api-key-signup` | None           | Free      | Get API key                 |
@@ -290,7 +290,7 @@ Chainlink feed addresses it reads from (`CHAINLINK_*` variables).
 ```json
 {
   "action":               "swap | transfer | bridge | yield_deposit | approve | mint | stake | add_liquidity | contract_call | generic",
-  "chain":                "base | ethereum | arbitrum | optimism | polygon",
+  "chain":                "base | ethereum | arbitrum | optimism | polygon | bsc",
   "pair_address":         "0x... (optional — for DEX checks)",
   "stablecoin_asset_id":  "usd-coin (optional — for depeg checks)",
   "rpc_url":              "https://... (optional — overrides default RPC)",
@@ -353,13 +353,13 @@ Get an API key at [verifyproceed.com/get-api-key](https://verifyproceed.com/get-
 
 ### x402 — pay per call
 
-Agents pay **$0.01 USDC on Base** per call, autonomously, via the [x402 protocol](https://x402.org).
+Agents pay **$0.001 USDC on Base** per call, autonomously, via the [x402 protocol](https://x402.org).
 No accounts. No billing portals. Machine-native payments for machine-native infrastructure.
 
 ```
 POST /v1/x402/guard  (no key)
 ← HTTP 402 + x402 payment challenge
-→ Agent pays $0.01 USDC on Base
+→ Agent pays $0.001 USDC on Base
 → Retry with X-PAYMENT header
 ← HTTP 200 + verdict
 ```
@@ -413,6 +413,7 @@ uvicorn app:app --reload --port 8000
 | `API_KEY`              | No          | Operator master key (skips metering). Leave blank to disable |
 | `X402_NETWORK`         | Yes         | `eip155:8453` (Base mainnet) for real payments; `eip155:84532` is testnet |
 | `CDP_API_KEY_ID` / `CDP_API_KEY_SECRET` | Yes | Coinbase CDP keys for verifying x402 payments |
+| `X402_PRICE_USD`       | No          | Price per paid x402 call in USD. Default: `0.001` |
 
 ### Docker
 
