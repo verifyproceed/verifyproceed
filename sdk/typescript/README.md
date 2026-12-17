@@ -39,7 +39,7 @@ Timeouts (15 s default), network errors, HTTP errors and responses without a val
 
 ## Pay per call with x402 (no API key)
 
-Leave out `apiKey` and the SDK calls `/v1/x402/guard` ($0.01 USDC on Base). Give it a fetch that pays x402 automatically:
+Leave out `apiKey` and the SDK calls `/v1/x402/guard` ($0.001 USDC on Base). Give it a fetch that pays x402 automatically:
 
 ```ts
 import { wrapFetchWithPaymentFromConfig } from '@x402/fetch';

@@ -1,0 +1,19 @@
+{
+  "name": "verifyproceed-circle-wallet-demo",
+  "private": true,
+  "version": "0.1.0",
+  "description": "A Circle developer-controlled wallet pays for a VerifyProceed Guard check over x402.",
+  "type": "module",
+  "scripts": {
+    "setup": "node setup-wallet.mjs",
+    "demo": "node pay-guard.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@circle-fin/developer-controlled-wallets": "^10.8.1",
+    "@x402/evm": "^2.34.0",
+    "@x402/fetch": "^2.34.0",
+    "viem": "^2.58.0"
+  },
+  "engines": { "node": ">=20" }
+}
