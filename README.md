@@ -235,7 +235,7 @@ curl -X POST https://api.verifyproceed.com/v1/oracle \
 Autonomous agents can instead pay $0.001 USDC per call via x402 at
 `POST /v1/x402/oracle` — no API key needed, same response shape.
 
-See `oracle.py` for the full implementation and `.env.example` for the
+See `oracle.py` for the full implementation and `env.example` for the
 Chainlink feed addresses it reads from (`CHAINLINK_*` variables).
 
 ---
@@ -394,7 +394,7 @@ cd verifyproceed
 
 pip install -r requirements.txt
 
-cp .env.example .env
+cp env.example .env   # Windows: Copy-Item env.example .env
 # Edit .env with your keys
 
 uvicorn app:app --reload --port 8000
