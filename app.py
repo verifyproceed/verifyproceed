@@ -2045,7 +2045,7 @@ async def capabilities():
         "which_endpoint": {
             "guard": "Name the action you are about to take (swap, bridge, approve...). VerifyProceed picks the checks and returns proceed / wait / block. Start here.",
             "oracle": "Ask about the environment directly: peg, price feeds, network health, liquidity, bridge status. Deterministic, no LLM.",
-            "decide": "Bring your own checks plus a goal. Used for custom policies and the ACP Evaluator.",
+            "decide": "Bring your own checks plus a goal. When every check passes the verdict is proceed with no model call; otherwise a model weighs the failures (it can only be more cautious). /v1/acp/decide always has the model review, for the ACP Evaluator.",
         },
         "auth": {
             "api_key": "Authorization: Bearer vp_...  (100 free calls/month; get one at https://verifyproceed.com/get-api-key)",
@@ -2184,11 +2184,13 @@ async def api_key_signup(payload: ApiKeySignupRequest, request: Request):
 async def decide(req: DecideRequest, request: Request):
     if (denied := await authorize(request, "/v1/x402/decide")):
         return denied
-    return await process_decision(req, MAX_CHECKS)
+    return await process_decision(req, MAX_CHECKS, deterministic_when_clean=True)
 
 
 @app.post("/v1/acp/decide", response_model=DecideResponse)
 async def acp_decide(req: DecideRequest, request: Request):
+    # Used by the ACP Evaluator to judge deliverables: the model always reviews,
+    # even when every check passes, because the goal and context need judging.
     if (denied := await authorize(request, "/v1/x402/decide")):
         return denied
     return await process_decision(req, ACP_MAX_CHECKS)
@@ -2229,7 +2231,7 @@ async def x402_guard(payload: GuardRequest, request: Request):
 
 @app.post("/v1/x402/decide", response_model=DecideResponse)
 async def x402_decide(req: DecideRequest, request: Request):
-    return await process_decision(req, ACP_MAX_CHECKS)
+    return await process_decision(req, ACP_MAX_CHECKS, deterministic_when_clean=True)
 
 
 # ── Website-listed product aliases (all keyed: each one can call the LLM) ────
@@ -2237,7 +2239,7 @@ async def x402_decide(req: DecideRequest, request: Request):
 async def decision_verification_agent(req: DecideRequest, request: Request):
     if (denied := await authorize(request, "/v1/x402/decide")):
         return denied
-    return await process_decision(req, MAX_CHECKS)
+    return await process_decision(req, MAX_CHECKS, deterministic_when_clean=True)
 
 
 @app.post("/v1/agents/execution-guard/execute", response_model=DecideResponse)
