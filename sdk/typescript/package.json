@@ -5,12 +5,39 @@
   "type": "module",
   "main": "src/index.js",
   "types": "src/index.d.ts",
-  "exports": { ".": { "types": "./src/index.d.ts", "default": "./src/index.js" } },
-  "files": ["src", "README.md"],
-  "scripts": { "test": "node --test test/*.test.js" },
-  "keywords": ["ai-agents", "defi", "pre-execution", "safety", "x402", "base", "agentkit", "elizaos", "goat", "langchain"],
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "ai-agents",
+    "defi",
+    "pre-execution",
+    "safety",
+    "x402",
+    "base",
+    "agentkit",
+    "elizaos",
+    "goat",
+    "langchain"
+  ],
   "homepage": "https://verifyproceed.com",
-  "repository": { "type": "git", "url": "https://github.com/verifyproceed/verifyproceed", "directory": "sdk/typescript" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/verifyproceed/verifyproceed.git",
+    "directory": "sdk/typescript"
+  },
   "license": "MIT",
-  "engines": { "node": ">=18" }
+  "engines": {
+    "node": ">=18"
+  }
 }
